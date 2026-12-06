@@ -95,6 +95,12 @@
 #define LWIP_ARP                        1
 #define ARP_TABLE_SIZE                  4
 #define ARP_QUEUEING                    1
+/*
+ * The recovery DHCP server installs a temporary static ARP entry
+ * (offered address -> client MAC) to also unicast OFFER/ACK replies
+ * directly to an unconfigured host.
+ */
+#define ETHARP_SUPPORT_STATIC_ENTRIES   1
 
 #define IP_FORWARD                      0
 #define IP_OPTIONS_ALLOWED              1

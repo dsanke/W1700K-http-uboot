@@ -2476,8 +2476,19 @@ static bool airoha_recovery_link_flap_enabled(void)
 {
 	const char *flap = env_get("recovery_link_flap");
 
-	if (flap && (!strcmp(flap, "0") || !strcmp(flap, "off") ||
-		     !strcmp(flap, "disable") || !strcmp(flap, "false")))
+	/*
+	 * Off by default; opt in with recovery_link_flap=1.
+	 *
+	 * The 1G LAN PHYs are already cycled in airoha_eth_init(), and external
+	 * RTL8261 PHYs get a clean hardware reset when entering recovery. A
+	 * second link flap right before entering the loop only stalls recovery
+	 * startup by >3.5 s and adds unnecessary PHY renegotiation.
+	 */
+	if (!flap || !*flap)
+		return false;
+
+	if (!strcmp(flap, "0") || !strcmp(flap, "off") ||
+	    !strcmp(flap, "disable") || !strcmp(flap, "false"))
 		return false;
 
 	return true;
@@ -4670,16 +4681,14 @@ static void airoha_recovery_retry_pending_wakes(struct airoha_eth *eth, ulong no
  */
 void airoha_recovery_restart_links(struct udevice *dev)
 {
-	const char *link_flap_env = "recovery_link_flap_ms";
-	const ulong link_flap_default = AIROHA_RECOVERY_LAN_FLAP_MIN_MS;
 	struct airoha_eth *eth = dev_get_priv(dev);
 	bool cycle_lan = airoha_recovery_port_is_1g() ||
 			 airoha_recovery_dual_service_enabled();
 	bool cycle_10g = airoha_recovery_accept_gdm4_rx();
 	bool cycle_wan = airoha_recovery_port_is_wan();
 	bool flap_links = airoha_recovery_link_flap_enabled();
-	bool lan_cycle = false, phy5_cycle = false, phy8_cycle = false;
-	ulong down_ms = 0, link_down_ms;
+	bool lan_cycle = false;
+	ulong down_ms;
 	int ret;
 
 	if (!cycle_wan) {
@@ -4698,51 +4707,29 @@ void airoha_recovery_restart_links(struct udevice *dev)
 		}
 	}
 
-	if (!flap_links || (!cycle_lan && !cycle_10g && !cycle_wan))
+	/*
+	 * Ensure the GDM4/USXGMII host path is trained unconditionally rather
+	 * than gating it on the optional link flap.
+	 */
+	if (cycle_10g)
+		airoha_gdm4_recovery_prime(eth);
+
+	if (!flap_links || !cycle_lan)
 		return;
 
-	if (cycle_lan) {
-		airoha_recovery_lan_phy_set_power(eth, false, false);
-		lan_cycle = !!eth->recovery_lan_wake_pending;
-	}
-	if (cycle_10g) {
-		phy5_cycle = true;
-		eth->rtl8261_phy5_wake_pending = true;
-		/*
-		 * Dropping the PHY and re-running the bring-up means the
-		 * "configured" state has to be re-established from scratch.
-		 */
-		eth->gdm4_configured = false;
-		eth->gdm4_retrain_count = 0;
-		eth->gdm4_link_up = false;
-		ret = airoha_recovery_rtl8261_set_power(eth, RTL8261_PHY5_ADDR, false);
-		if (ret) {
-			printf("airoha: recovery PHY %d power-down failed: %d\n",
-			       RTL8261_PHY5_ADDR, ret);
-		}
-	}
-	if (cycle_wan) {
-		phy8_cycle = true;
-		eth->rtl8261_phy8_wake_pending = true;
-		ret = airoha_recovery_rtl8261_set_power(eth, RTL8261_PHY8_ADDR, false);
-		if (ret) {
-			printf("airoha: recovery PHY %d power-down failed: %d\n",
-			       RTL8261_PHY8_ADDR, ret);
-		}
-	}
-
-	if (!lan_cycle && !phy5_cycle && !phy8_cycle)
+	/*
+	 * Never power-cycle the RTL8261 10G PHYs from the optional flap: they
+	 * already come up cleanly from hardware reset + firmware patching, and
+	 * dropping LPOWER here only forces a redundant retrain.
+	 */
+	airoha_recovery_lan_phy_set_power(eth, false, false);
+	lan_cycle = !!eth->recovery_lan_wake_pending;
+	if (!lan_cycle)
 		return;
 
-	printf("airoha: restarting recovery links after network services are ready\n");
-	if (lan_cycle)
-		down_ms = airoha_recovery_env_ulong("recovery_lan_flap_ms",
-						    AIROHA_RECOVERY_LAN_FLAP_MIN_MS);
-	if (phy5_cycle || phy8_cycle) {
-		link_down_ms = airoha_recovery_env_ulong(link_flap_env,
-							 link_flap_default);
-		down_ms = max(down_ms, link_down_ms);
-	}
+	printf("airoha: restarting 1G recovery links after network services are ready\n");
+	down_ms = airoha_recovery_env_ulong("recovery_lan_flap_ms",
+					    AIROHA_RECOVERY_LAN_FLAP_MIN_MS);
 	mdelay(down_ms);
 
 	/*
@@ -4751,37 +4738,9 @@ void airoha_recovery_restart_links(struct udevice *dev)
 	 * DHCP replies go out while the PHYs are still auto-negotiating and
 	 * never reach the client; the host then has to retry DISCOVER.
 	 */
-	if (lan_cycle)
-		airoha_recovery_lan_phy_set_power(eth, true, true);
-	if (phy5_cycle) {
-		ret = airoha_recovery_rtl8261_set_power(eth, RTL8261_PHY5_ADDR, true);
-		if (ret) {
-			printf("airoha: recovery PHY %d power-up failed: %d\n",
-			       RTL8261_PHY5_ADDR, ret);
-		} else {
-			eth->rtl8261_phy5_wake_pending = false;
-		}
-	}
-	if (phy8_cycle) {
-		ret = airoha_recovery_rtl8261_set_power(eth, RTL8261_PHY8_ADDR, true);
-		if (ret) {
-			printf("airoha: recovery PHY %d power-up failed: %d\n",
-			       RTL8261_PHY8_ADDR, ret);
-		} else {
-			eth->rtl8261_phy8_wake_pending = false;
-		}
-	}
+	airoha_recovery_lan_phy_set_power(eth, true, true);
 	eth->recovery_last_wake_retry_ms = 0;
-
-	if (phy5_cycle) {
-		eth->gdm4_link_up = false;
-		eth->gdm4_copper_link_up = false;
-		eth->gdm4_link_speed = 0;
-		eth->gdm4_last_retry_ms = 0;
-	}
 	eth->recovery_link_poll_started = false;
-	if (phy5_cycle)
-		airoha_gdm4_recovery_prime(eth);
 }
 
 /*
@@ -6108,6 +6067,7 @@ static int airoha_hw_init(struct udevice *dev, struct airoha_eth *eth)
 static void airoha_switch_recovery_runtime_init(struct airoha_eth *eth)
 {
 	u32 cpu_port_mask = BIT(AIROHA_RECOVERY_SWITCH_CPU_PORT);
+	u32 flood_port_mask = GENMASK(7, 0);
 
 	if (!eth->switch_regs)
 		return;
@@ -6116,11 +6076,17 @@ static void airoha_switch_recovery_runtime_init(struct airoha_eth *eth)
 	 * This mirrors the recovery-facing switch setup done at probe time, but
 	 * avoids PHY resets and RTL8261 patching. It makes http_recovery
 	 * re-enterable after eth_halt()/eth_init().
+	 *
+	 * The flood map must cover every port because egress is the
+	 * intersection of SWITCH_MFC and the ingress port's PCR PORT_MATRIX.
+	 * Restricting SWITCH_MFC to cpu_port_mask blackholed every CPU-sourced
+	 * broadcast (including DHCP OFFER/ACK on 1G LAN ports), since the CPU
+	 * port matrix only allows user ports 0..5.
 	 */
 	airoha_switch_wr(eth, SWITCH_MFC,
-			 FIELD_PREP(SWITCH_BC_FFP, cpu_port_mask) |
-				 FIELD_PREP(SWITCH_UNM_FFP, cpu_port_mask) |
-				 FIELD_PREP(SWITCH_UNU_FFP, cpu_port_mask));
+			 FIELD_PREP(SWITCH_BC_FFP, flood_port_mask) |
+				 FIELD_PREP(SWITCH_UNM_FFP, flood_port_mask) |
+				 FIELD_PREP(SWITCH_UNU_FFP, flood_port_mask));
 	airoha_switch_rmw(eth, SWITCH_CFC, SWITCH_CPU_PMAP,
 			  FIELD_PREP(SWITCH_CPU_PMAP, cpu_port_mask));
 	airoha_switch_rmw(eth, SWITCH_AGC, 0, SWITCH_LOCAL_EN);

@@ -38,6 +38,7 @@
 #include <lwip/apps/fs.h>
 #include <lwip/prot/dhcp.h>
 #include <lwip/prot/iana.h>
+#include <lwip/prot/ethernet.h>
 #include <version.h>
 #include <an7581_recovery_version.h>
 #include <timestamp.h>
@@ -1145,6 +1146,46 @@ recovery_dhcp_classify_request(struct recovery_dhcp_server *srv,
 	return RECOVERY_DHCP_REQUEST_ACK;
 }
 
+/*
+ * Also deliver OFFER/ACK straight to the client's hardware address using a
+ * temporary static ARP entry so unconfigured hosts receive the reply over
+ * L2 unicast even if their stack or link drops broadcast replies.
+ */
+static void recovery_dhcp_send_unicast(struct recovery_dhcp_server *srv,
+				       const struct dhcp_msg *req,
+				       struct pbuf *reply,
+				       const ip4_addr_t *addr)
+{
+	struct eth_addr ethaddr;
+	ip_addr_t dst_addr;
+	ip_addr_t src_addr;
+	struct pbuf *copy;
+	err_t err;
+
+	if (!addr || ip4_addr_isany_val(*addr) ||
+	    req->hlen != sizeof(ethaddr.addr))
+		return;
+
+	memcpy(ethaddr.addr, req->chaddr, sizeof(ethaddr.addr));
+	etharp_remove_static_entry(addr);
+	if (etharp_add_static_entry(addr, &ethaddr) != ERR_OK)
+		return;
+
+	copy = pbuf_alloc(PBUF_TRANSPORT, reply->tot_len, PBUF_RAM);
+	if (copy && pbuf_copy(copy, reply) == ERR_OK) {
+		ip_addr_copy_from_ip4(dst_addr, *addr);
+		ip_addr_copy_from_ip4(src_addr, srv->server_ip);
+		err = udp_sendto_if_src(srv->pcb, copy, &dst_addr,
+					LWIP_IANA_PORT_DHCP_CLIENT, srv->netif,
+					&src_addr);
+		if (err != ERR_OK)
+			printf("DHCP: unicast reply failed, err=%d\n", err);
+	}
+	if (copy)
+		pbuf_free(copy);
+	etharp_remove_static_entry(addr);
+}
+
 static int recovery_dhcp_send_reply(struct recovery_dhcp_server *srv,
 				    const struct dhcp_msg *req,
 				    u8 message_type, bool assign_address)
@@ -1224,6 +1265,8 @@ static int recovery_dhcp_send_reply(struct recovery_dhcp_server *srv,
 	err = udp_sendto_if_src(srv->pcb, p, &reply_addr,
 				LWIP_IANA_PORT_DHCP_CLIENT, srv->netif,
 				&src_addr);
+	if (assign_address)
+		recovery_dhcp_send_unicast(srv, req, p, &srv->client_ip);
 	pbuf_free(p);
 
 	if (err == ERR_OK) {
@@ -1292,9 +1335,30 @@ static void recovery_dhcp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
 		case RECOVERY_DHCP_REQUEST_ACK:
 			recovery_dhcp_send_reply(srv, req, DHCP_ACK, true);
 			break;
-		case RECOVERY_DHCP_REQUEST_NAK:
+		case RECOVERY_DHCP_REQUEST_NAK: {
+			ip4_addr_t wanted;
+			char wanted_str[IP4ADDR_STRLEN_MAX];
+
+			if (!recovery_dhcp_get_ip4_option(pkt, pkt_len,
+							  DHCP_OPTION_REQUESTED_IP,
+							  &wanted)) {
+				strlcpy(wanted_str, ip4addr_ntoa(&wanted),
+					sizeof(wanted_str));
+			} else if (!ip4_addr_isany_val(req->ciaddr)) {
+				ip4_addr_t ciaddr;
+
+				ip4_addr_copy(ciaddr, req->ciaddr);
+				strlcpy(wanted_str, ip4addr_ntoa(&ciaddr),
+					sizeof(wanted_str));
+			} else {
+				strlcpy(wanted_str, "n/a", sizeof(wanted_str));
+			}
+
+			printf("DHCP: NAK to %pM (wanted %s)\n",
+			       req->chaddr, wanted_str);
 			recovery_dhcp_send_reply(srv, req, DHCP_NAK, false);
 			break;
+		}
 		default:
 			break;
 		}

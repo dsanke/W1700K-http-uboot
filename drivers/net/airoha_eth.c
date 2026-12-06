@@ -1188,6 +1188,7 @@ static void airoha_eth_pcs_post_config(struct airoha_eth *eth)
 		   0);
 }
 
+#if CONFIG_IS_ENABLED(PCS_AIROHA)
 static bool airoha_eth_use_full_pcs_bringup(struct airoha_eth *eth)
 {
 	const char *env = env_get("recovery_pcs_calib");
@@ -1220,6 +1221,7 @@ static struct udevice *airoha_eth_pcs_device(void)
 
 	return dev;
 }
+#endif
 
 static void airoha_eth_gdm4_link_up_config(struct airoha_eth *eth)
 {
@@ -1227,6 +1229,7 @@ static void airoha_eth_gdm4_link_up_config(struct airoha_eth *eth)
 	    !eth->eth_pcs_hsgmii_rate_adp)
 		return;
 
+#if CONFIG_IS_ENABLED(PCS_AIROHA)
 	/*
 	 * Pre-E2 silicon needs the manual PCS RX calibration (IDAC search) plus
 	 * the FreqDet FBCK-lock retry loop. That logic only exists in the
@@ -1272,6 +1275,7 @@ static void airoha_eth_gdm4_link_up_config(struct airoha_eth *eth)
 		printf("airoha: PCS driver bring-up unavailable (%d), using inline sequence\n",
 		       rc);
 	}
+#endif
 
 	/*
 	 * Match the upstream Airoha PCS speed-change fix for USXGMII/10GBASE-R:

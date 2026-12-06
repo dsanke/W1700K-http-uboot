@@ -55,10 +55,16 @@ dd if=/dev/zero bs=1 count=$((0x2100 - prefix_size)) >> "$OUTPUT_SLOT" 2>/dev/nu
 cat "$OUTPUT_FIT" >> "$OUTPUT_SLOT"
 
 slot_size=$(wc -c < "$OUTPUT_SLOT")
+MAX_SLOT_SIZE=$((0x100000))
+if [ "$slot_size" -ge "$MAX_SLOT_SIZE" ]; then
+    echo "Error: chainloader slot is not smaller than 1 MiB: $slot_size bytes (limit: $((MAX_SLOT_SIZE - 1)) bytes)" >&2
+    rm -f "$OUTPUT_SLOT"
+    exit 1
+fi
 echo ""
 echo "Done!"
 echo "  FIT:  $OUTPUT_FIT ($(wc -c < "$OUTPUT_FIT") bytes)"
-echo "  Slot: $OUTPUT_SLOT ($slot_size bytes)"
+echo "  Slot: $OUTPUT_SLOT ($slot_size bytes; $((MAX_SLOT_SIZE - slot_size)) bytes free under 1 MiB)"
 echo ""
 echo "Magic check:"
 echo "  Offset 0x0000: $(dd if="$OUTPUT_SLOT" bs=1 count=4 2>/dev/null | od -A n -t x1 | tr -d ' \n')"

@@ -79,12 +79,13 @@ button,input,select{font:inherit;letter-spacing:0}
   transition:color .16s ease,background .16s ease,border-color .16s ease;
 }
 .nav-button:hover{color:var(--blue);background:#f6f9fe}
+a.nav-button{text-decoration:none}
 .nav-button.active{
   color:var(--blue-dark);
   border-color:#a9c8f4;
   background:var(--blue-soft);
 }
-.nav-button:disabled{cursor:default;opacity:.55}
+.nav-button:disabled,.nav-button[aria-disabled='true']{cursor:default;opacity:.55;pointer-events:none}
 .nav-dot{
   width:9px;
   height:9px;
@@ -350,7 +351,7 @@ button,input,select{font:inherit;letter-spacing:0}
   .sidebar{z-index:10;height:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 8px;padding:12px;border-right:0;border-bottom:1px solid var(--line);box-shadow:0 4px 12px #0001}
   .brand{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 2px 8px;border:0}
   .brand span{margin:0;text-align:right}
-  .nav{grid-column:1/-1;margin:0;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .nav{grid-column:1/-1;margin:0;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
   .nav-button,.reboot-button{height:50px;min-height:50px;padding:4px;font-size:12px;line-height:1.25;text-align:center}
   .nav-button{justify-content:center}
   .nav-dot{display:none}
@@ -385,6 +386,7 @@ button,input,select{font:inherit;letter-spacing:0}
     <nav class='nav' aria-label='Recovery target'>
       <button class='nav-button active' type='button' data-target='firmware' aria-current='page'><span class='nav-dot'></span><span data-i18n='nav.firmware'>Firmware Recovery</span></button>
       <button class='nav-button' type='button' data-target='uboot'><span class='nav-dot'></span><span data-i18n='nav.uboot'>Update U-Boot</span></button>
+      <a class='nav-button' id='backup-link' href='/backup.html'><span class='nav-dot'></span><span data-i18n='nav.backup'>Flash Backup</span></a>
     </nav>
     <div class='side-actions'>
       <button class='reboot-button' id='reboot-button' type='button' data-i18n='nav.reboot'>Reboot to System</button>
@@ -487,7 +489,7 @@ var language=(localStorage.getItem('an7581-language')||navigator.language||'en')
 
 var translations={
   en:{
-    'brand.title':'AN7581 Recovery Mode','brand.subtitle':'Recovery WebUI','nav.firmware':'Firmware Recovery','nav.uboot':'Update U-Boot','nav.reboot':'Reboot to System',
+    'brand.title':'AN7581 Recovery Mode','brand.subtitle':'Recovery WebUI','nav.firmware':'Firmware Recovery','nav.uboot':'Update U-Boot','nav.backup':'Flash Backup','nav.reboot':'Reboot to System',
     'labels.target':'Target','labels.operation':'Operation','labels.recovery':'Recovery','labels.detected':'Detected','labels.layout':'Image UBI layout','labels.selectFile':'Select image file','labels.progress':'Recovery Progress','labels.upload':'Upload','labels.erase':'Erase','labels.write':'Write','labels.important':'Important',
     'buttons.choose':'Choose File','file.none':'No file selected','file.min':'Firmware images must be at least 1 MiB','file.ready':'File ready.','file.select':'Select an image file.','file.invalid':'The selected file does not meet the target requirements.','file.firmwareSize':'Firmware images must be at least 1 MiB.','file.ubootSize':'U-Boot images must not exceed 1 MiB.',
     'state.idle':'Idle','state.uploading':'Uploading','state.processing':'Processing','state.checking':'Checking Status','state.erasing':'Erasing','state.writing':'Writing','state.complete':'Complete','state.failed':'Failed','state.rejected':'Rejected','state.network':'Network Error','state.rebooting':'Rebooting',
@@ -499,7 +501,7 @@ var translations={
     'notice.firmware.0':'Do not power off or reboot the device during recovery!','notice.firmware.1':'The selected UBI partition is fully erased and rebuilt.','notice.firmware.2':"The selection must match the image's embedded device tree.",'notice.firmware.3':'The device restarts automatically when recovery completes.','notice.uboot.0':'Do not power off or reboot the device during the U-Boot update!','notice.uboot.1':'The image format is validated before writing.','notice.uboot.2':'UBI firmware volumes are not modified.'
   },
   zh:{
-    'brand.title':'AN7581 恢复模式','brand.subtitle':'恢复网页界面','nav.firmware':'固件恢复','nav.uboot':'更新 U-Boot','nav.reboot':'重启进入系统',
+    'brand.title':'AN7581 恢复模式','brand.subtitle':'恢复网页界面','nav.firmware':'固件恢复','nav.uboot':'更新 U-Boot','nav.backup':'闪存备份','nav.reboot':'重启进入系统',
     'labels.target':'目标','labels.operation':'操作','labels.recovery':'恢复','labels.detected':'检测到','labels.layout':'镜像 UBI 布局','labels.selectFile':'选择镜像文件','labels.progress':'恢复进度','labels.upload':'上传','labels.erase':'擦除','labels.write':'写入','labels.important':'重要提示',
     'buttons.choose':'选择文件','file.none':'未选择文件','file.min':'固件镜像至少需要 1 MiB','file.ready':'文件已准备就绪。','file.select':'请选择镜像文件。','file.invalid':'所选文件不符合目标要求。','file.firmwareSize':'固件镜像至少需要 1 MiB。','file.ubootSize':'U-Boot 镜像不能超过 1 MiB。',
     'state.idle':'空闲','state.uploading':'上传中','state.processing':'处理中','state.checking':'检查状态','state.erasing':'擦除中','state.writing':'写入中','state.complete':'完成','state.failed':'失败','state.rejected':'已拒绝','state.network':'网络错误','state.rebooting':'重启中',
@@ -646,9 +648,13 @@ function setBusy(value){
   busy=value;
   chooseButton.disabled=value;
   var buttons=document.querySelectorAll('.nav-button');
-	  for(var i=0;i<buttons.length;i++)buttons[i].disabled=value;
-	  layoutSelect.disabled=value;
-	  rebootButton.disabled=value;
+  for(var i=0;i<buttons.length;i++){
+    if('disabled' in buttons[i])buttons[i].disabled=value;
+    if(value)buttons[i].setAttribute('aria-disabled','true');
+    else buttons[i].removeAttribute('aria-disabled');
+  }
+  layoutSelect.disabled=value;
+  rebootButton.disabled=value;
   validateFile();
 }
 
@@ -814,7 +820,11 @@ async function upload(){
 
 var navButtons=document.querySelectorAll('.nav-button');
 for(var i=0;i<navButtons.length;i++){
-  navButtons[i].addEventListener('click',function(){setTarget(this.getAttribute('data-target'))});
+  navButtons[i].addEventListener('click',function(event){
+    if(busy){event.preventDefault();return;}
+    var tName=this.getAttribute('data-target');
+    if(tName)setTarget(tName);
+  });
 }
 chooseButton.addEventListener('click',function(){if(!busy)fileInput.click()});
 fileInput.addEventListener('change',function(){selectedFile=this.files[0]||null;validateFile()});
@@ -835,7 +845,7 @@ document.getElementById('language-button').addEventListener('click',function(){
 
 (async function(){
   applyLanguage();
-  setTarget('firmware');
+  setTarget(window.location.hash==='#uboot'?'uboot':'firmware');
   try{
     var response=await fetch('/about',{cache:'no-store'});
     var data=await response.json();
